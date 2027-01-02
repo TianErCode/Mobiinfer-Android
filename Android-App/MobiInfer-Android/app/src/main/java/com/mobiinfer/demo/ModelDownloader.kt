@@ -60,6 +60,11 @@ object ModelDownloader {
         private var lastSampleTime = 0L
         private var lastSampleBytes = 0L
         private var smoothedBytesPerSec = 0.0
+        private var activeSourceLabel: String? = null
+
+        fun setSource(label: String?) {
+            activeSourceLabel = label?.takeIf { it.isNotBlank() }
+        }
 
         /** Emit an informational message at the current overall offset. */
         fun message(text: String) = emit(LlamaEngine.Companion.DownloadProgress(text, completedBytes, grandTotal))
@@ -81,6 +86,7 @@ object ModelDownloader {
         fun fileSkipped(bytes: Long) {
             completedBytes += bytes
             lastSampleTime = 0L
+            activeSourceLabel = null
             overall(0L)
         }
 
@@ -117,9 +123,11 @@ object ModelDownloader {
             } else {
                 context.getString(R.string.eta_unknown)
             }
+            val baseText = context.getString(R.string.download_overall_progress, pct, mbPerSec, etaText)
+            val progressText = activeSourceLabel?.let { "[$it] $baseText" } ?: baseText
             emit(
                 LlamaEngine.Companion.DownloadProgress(
-                    context.getString(R.string.download_overall_progress, pct, mbPerSec, etaText),
+                    progressText,
                     done,
                     grandTotal,
                 )
@@ -143,6 +151,7 @@ object ModelDownloader {
             // Re-baseline the speed sampler so a skipped/completed file's
             // instantaneous byte jump isn't read as a burst of throughput.
             lastSampleTime = 0L
+            activeSourceLabel = null
             overall(0L)
         }
     }
@@ -236,6 +245,7 @@ object ModelDownloader {
             val sources: List<FileSource>,
             val md5: String?,
             val bytes: Long?,
+            val sha256: String? = null,
             /** Save into `<models>/shared/` instead of the per-model directory. */
             val shared: Boolean = false,
         )
@@ -250,7 +260,7 @@ object ModelDownloader {
             if (sources.isEmpty()) {
                 throw RuntimeException("Model ${model.id} has no $kind download source configured")
             }
-            return FileSpec(file.path, sources, file.md5, file.bytes)
+            return FileSpec(file.path, sources, file.md5, file.bytes, sha256 = file.sha256)
         }
 
         val files = mutableListOf(fileSpec(model.gguf, "GGUF"))
@@ -311,7 +321,8 @@ object ModelDownloader {
             sink.checkCancelled()
             if (!file.shared) {
                 downloadFileMultiSource(
-                    context, dir, file.name, file.sources, file.md5, sink, expectedBytes = file.bytes,
+                    context, dir, file.name, file.sources, file.md5, sink,
+                    expectedSha256 = file.sha256, expectedBytes = file.bytes,
                 )
                 continue
             }
@@ -768,7 +779,8 @@ object ModelDownloader {
             sink.httpSession, sources, tmpFile, expectedBytes,
             onSource = { label ->
                 source = label
-                if (sources.size > 1) sink.message(context.getString(R.string.download_race_winner, label, fileName))
+                sink.setSource(label)
+                sink.message(context.getString(R.string.download_race_winner, label, fileName))
                 lastProgressTime = 0L
             },
             onProgress = { bytes ->
